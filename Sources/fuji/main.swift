@@ -377,16 +377,24 @@ enum CLI {
     }
 
     static func writeTest(_ o: Options) async throws {
-        try rejectUnknownFlags(o, allowed: ["--slot", "--recipe", "--name"])
+        try rejectUnknownFlags(o, allowed: ["--slot", "--recipe", "--name", "--unverified-body"])
         let slot = Int(o.values["--slot"] ?? "7") ?? 7
         guard (1...7).contains(slot) else { throw CameraError.invalid("--slot must be 1–7") }
+        // Mapping a new body (X-T4): skip the verified-firmware gate for this one test write, C7 only. The backup,
+        // read-back and report below still run.
+        let unverified = o.flags.contains("--unverified-body")
+        if unverified && slot != 7 { throw CameraError.invalid("--unverified-body writes C7 only") }
         var look = testLook
         if let file = o.values["--recipe"] {
             look = try JSONDecoder().decode(Recipe.self, from: Data(contentsOf: URL(fileURLWithPath: file)))
         }
         print("test look for C\(slot): \"\(look.slotName)\" — \(look.filmSim.rawValue), \(look.dynamicRange.rawValue), WB \(look.whiteBalance.rawValue) R\(look.wbShiftR) B\(look.wbShiftB), H\(look.highlight) S\(look.shadow) C\(look.color)")
         try await withCamera(o) { cam in
-            try await requireVerifiedWrites(cam)
+            if unverified {
+                print("--unverified-body: \(await cam.model) \(await cam.firmware) has no verified writes; test write to C7 only")
+            } else {
+                try await requireVerifiedWrites(cam)
+            }
             // 1. Safety net first: every slot, saved before anything changes.
             let t = ContinuousClock.now
             let backup = try await cam.backup()
