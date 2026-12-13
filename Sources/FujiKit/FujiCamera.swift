@@ -88,8 +88,9 @@ public actor FujiCamera {
     // MARK: Session
 
     /// Open the session and read GetDeviceInfo. Throws `CameraError.needsUSBMode` when the camera doesn't
-    /// advertise slot editing (D18C), i.e. it isn't in USB RAW CONV./BACKUP RESTORE.
-    public func connect(timeout: Duration = .seconds(30)) async throws {
+    /// advertise slot editing (D18C), i.e. it isn't in USB RAW CONV./BACKUP RESTORE. Pass
+    /// `requireSlotEditing: false` for read-only probes (`fuji info`) that must work on any body.
+    public func connect(timeout: Duration = .seconds(30), requireSlotEditing: Bool = true) async throws {
         try await transport.open(timeout: timeout)
         let info: PTPResult
         do {
@@ -103,7 +104,10 @@ public actor FujiCamera {
             properties = Set(parsed.properties)
         }
         isConnected = true
-        if !properties.isEmpty && !properties.contains(FujiProp.slot) {
+        if requireSlotEditing && !properties.isEmpty && !properties.contains(FujiProp.slot) {
+            // Older bodies (X-T4 2.12) leave the slot block out of GetDeviceInfo but answer for it. A readable slot
+            // cursor (read only, nothing written) counts as slot editing.
+            if (try? await readProp(FujiProp.slot)) != nil { return }
             throw CameraError.needsUSBMode("\(model.isEmpty ? "Camera" : model) doesn't expose custom-slot editing over USB")
         }
     }
