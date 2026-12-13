@@ -191,7 +191,8 @@ enum CLI {
 
     /// Connect, run `body`, always close the session. `quiet` sends the progress lines to stderr (stdout stays data).
     /// `transport` replaces USB (the `--rehearse` fakes).
-    static func withCamera<T: Sendable>(_ o: Options, quiet: Bool = false, transport injected: (any PTPTransport)? = nil,
+    static func withCamera<T: Sendable>(_ o: Options, quiet: Bool = false, requireSlotEditing: Bool = true,
+                              transport injected: (any PTPTransport)? = nil,
                               _ body: @MainActor (FujiCamera) async throws -> T) async throws -> T {
         let say: @Sendable (String) -> Void
         if quiet {
@@ -212,7 +213,7 @@ enum CLI {
         let cam = FujiCamera(transport: transport, timing: injected == nil ? .camera : .immediate, log: { say("  \($0)") })
         let t0 = ContinuousClock.now
         do {
-            try await cam.connect(timeout: o.timeout)
+            try await cam.connect(timeout: o.timeout, requireSlotEditing: requireSlotEditing)
         } catch {
             await cam.disconnect()
             throw error
@@ -235,7 +236,8 @@ enum CLI {
 
     static func info(_ o: Options) async throws {
         let asJSON = o.flags.contains("--json")
-        try await withCamera(o, quiet: asJSON) { cam in
+        // Read-only probe: must report bodies without slot editing too (README: older bodies run `fuji info --json`).
+        try await withCamera(o, quiet: asJSON, requireSlotEditing: false) { cam in
             let info = await cam.deviceInfo
             let props = Set(info.properties)
             let mode = try await cam.usbMode()
@@ -284,6 +286,15 @@ enum CLI {
                 if let p = try await cam.readProp(id) {
                     let shown = p.stringValue ?? p.bytes.hexString
                     print("\(String(format: "%04X", id)): \(shown)")
+                }
+            }
+            if o.flags.contains("--props") {
+                print("properties: " + info.properties.sorted().map { String(format: "%04X", $0) }.joined(separator: " "))
+                print("operations: " + info.operations.sorted().map { String(format: "%04X", $0) }.joined(separator: " "))
+                // Read-only: GetDevicePropValue on the slot block, advertised or not (bodies answer for some unlisted props).
+                for id in block {
+                    let shown = try await cam.readProp(id).map { $0.stringValue.map { "\"\($0)\"" } ?? $0.bytes.hexString } ?? "refused"
+                    print("  \(String(format: "%04X", id)): \(shown)")
                 }
             }
             print("slot block D18C–D1A5 advertised: \(block.count - missing.count)/\(block.count)"
@@ -444,7 +455,8 @@ enum CLI {
     }
 
     static func settingsGet(_ o: Options) async throws {
-        try await withCamera(o) { cam in
+        // The whole-camera backup (GetObject 0) doesn't use the slot block, so it works on bodies without it (X-T4).
+        try await withCamera(o, requireSlotEditing: false) { cam in
             let t = ContinuousClock.now
             let file = try await cam.getSettingsFile()
             let header = SettingsFileHeader(file)
